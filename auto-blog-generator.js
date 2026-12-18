@@ -18,6 +18,26 @@ export default {
       await checkVideoJobs(env);
       return new Response("Done. Cloudflare Logs mein FB VIDEO POSTED ya FB VIDEO FAILED dekho.");
     }
+    // Diagnostic: Facebook token / Page ID ka match check (token screen par nahi dikhata)
+    if (url.pathname === "/fb-check") {
+      const G = "https://graph.facebook.com/v21.0";
+      const token = env.FB_PAGE_TOKEN || "";
+      const out = { FB_PAGE_ID_secret: env.FB_PAGE_ID || "(missing)", token_length: token.length, token_has_space: token !== token.trim() };
+      try {
+        const me = await (await fetch(`${G}/me?fields=id,name&access_token=${encodeURIComponent(token.trim())}`)).json();
+        out.token_belongs_to = me;
+        out.token_matches_page_id = me && me.id === String(env.FB_PAGE_ID || "").trim();
+        const st = await (await fetch(`${G}/${String(env.FB_PAGE_ID || "").trim()}/video_reels`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ upload_phase: "start", access_token: token.trim() }),
+        })).json();
+        out.reel_start_result = st.video_id ? "OK (video_id mila)" : st;
+      } catch (e) {
+        out.error = e.message;
+      }
+      return new Response(JSON.stringify(out, null, 2), { headers: { "Content-Type": "application/json" } });
+    }
     if (url.pathname !== "/") return new Response("ok");
     return await generateAndPublish(env, getTopicTitle(), { checkGap: false });
   },
@@ -736,8 +756,8 @@ async function createVideoJob(env, parsed, images, postUrl) {
 // Permissions: pages_show_list, pages_read_engagement, pages_manage_posts (Page token).
 async function postReel(env, videoUrl, description) {
   const G = "https://graph.facebook.com/v21.0";
-  const token = env.FB_PAGE_TOKEN;
-  const page = env.FB_PAGE_ID;
+  const token = String(env.FB_PAGE_TOKEN || "").trim();
+  const page = String(env.FB_PAGE_ID || "").trim();
   try {
     // Step 1: upload session start
     const r1 = await fetch(`${G}/${page}/video_reels`, {
