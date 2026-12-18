@@ -13,6 +13,11 @@ export default {
       if (!buf) return new Response("not found", { status: 404 });
       return new Response(buf, { headers: { "Content-Type": "audio/wav", "Cache-Control": "public, max-age=86400" } });
     }
+    // Manual: sirf queue ka ready video Facebook par bhejta hai (naya blog post nahi banata)
+    if (url.pathname === "/post-video") {
+      await checkVideoJobs(env);
+      return new Response("Done. Cloudflare Logs mein FB VIDEO POSTED ya FB VIDEO FAILED dekho.");
+    }
     if (url.pathname !== "/") return new Response("ok");
     return await generateAndPublish(env, getTopicTitle(), { checkGap: false });
   },
