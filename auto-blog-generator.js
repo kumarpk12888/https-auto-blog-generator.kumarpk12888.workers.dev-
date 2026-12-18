@@ -732,6 +732,62 @@ async function createVideoJob(env, parsed, images, postUrl) {
   }
 }
 
+// Facebook Page par Reel post karta hai (3 step: start -> upload (file_url) -> finish).
+// Permissions: pages_show_list, pages_read_engagement, pages_manage_posts (Page token).
+async function postReel(env, videoUrl, description) {
+  const G = "https://graph.facebook.com/v21.0";
+  const token = env.FB_PAGE_TOKEN;
+  const page = env.FB_PAGE_ID;
+  try {
+    // Step 1: upload session start
+    const r1 = await fetch(`${G}/${page}/video_reels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upload_phase: "start", access_token: token }),
+    });
+    const d1 = await r1.json().catch(() => ({}));
+    if (!r1.ok || !d1.video_id) return { ok: false, error: `start: ${JSON.stringify(d1)}` };
+    const videoId = d1.video_id;
+    const uploadUrl = d1.upload_url || `https://rupload.facebook.com/video-upload/v21.0/${videoId}`;
+
+    // Step 2: hosted file se upload (Facebook khud file_url se video uthata hai)
+    const r2 = await fetch(uploadUrl, {
+      method: "POST",
+      headers: { Authorization: `OAuth ${token}`, file_url: videoUrl },
+    });
+    const d2 = await r2.json().catch(() => ({}));
+    if (!r2.ok || d2.success === false) return { ok: false, error: `upload: ${JSON.stringify(d2)}` };
+
+    // Upload complete hone tak thoda wait (max ~20 sec)
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const rs = await fetch(`${G}/${videoId}?fields=status&access_token=${encodeURIComponent(token)}`);
+      const ds = await rs.json().catch(() => ({}));
+      const up = ds?.status?.uploading_phase?.status;
+      if (up === "complete") break;
+      if (up === "error") return { ok: false, error: `upload status error: ${JSON.stringify(ds.status)}` };
+    }
+
+    // Step 3: publish
+    const r3 = await fetch(`${G}/${page}/video_reels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        access_token: token,
+        video_id: videoId,
+        upload_phase: "finish",
+        video_state: "PUBLISHED",
+        description,
+      }),
+    });
+    const d3 = await r3.json().catch(() => ({}));
+    if (!r3.ok || d3.success === false) return { ok: false, error: `finish: ${JSON.stringify(d3)}` };
+    return { ok: true, id: videoId };
+  } catch (e) {
+    return { ok: false, error: `reel error: ${e.message}` };
+  }
+}
+
 async function checkVideoJobs(env) {
   if (!env.VIDEO_KV || !env.CREATOMATE_KEY) return;
   const list = await env.VIDEO_KV.list({ prefix: "video:" });
@@ -757,21 +813,16 @@ async function checkVideoJobs(env) {
         .join(" ");
       const description = `${job.title}\n\nPoora guide padho: ${job.postUrl}\n\n${tags}`;
 
-      const fb = await fetch(`https://graph.facebook.com/v21.0/${env.FB_PAGE_ID}/videos`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file_url: r.url, description, access_token: env.FB_PAGE_TOKEN }),
-      });
-      const fd = await fb.json().catch(() => ({}));
+      const fr = await postReel(env, r.url, description);
 
-      if (fb.ok && fd.id) {
-        console.log(`FB VIDEO POSTED: ${job.title} -> ${fd.id}`);
+      if (fr.ok) {
+        console.log(`FB VIDEO POSTED (Reel): ${job.title} -> ${fr.id}`);
         await env.VIDEO_KV.delete(k.name);
         return; // ek cron run mein sirf 1 video post hoga
       } else {
         // 3 baar tak retry, phir chhod do
         job.tries = (job.tries || 0) + 1;
-        console.error(`FB VIDEO FAILED (${job.tries}): ${JSON.stringify(fd).slice(0, 300)}`);
+        console.error(`FB VIDEO FAILED (${job.tries}): ${String(fr.error).slice(0, 300)}`);
         if (job.tries >= 3) await env.VIDEO_KV.delete(k.name);
         else await env.VIDEO_KV.put(k.name, JSON.stringify(job), { expirationTtl: 86400 });
       }
