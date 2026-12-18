@@ -762,6 +762,7 @@ async function checkVideoJobs(env) {
       if (fb.ok && fd.id) {
         console.log(`FB VIDEO POSTED: ${job.title} -> ${fd.id}`);
         await env.VIDEO_KV.delete(k.name);
+        return; // ek cron run mein sirf 1 video post hoga
       } else {
         // 3 baar tak retry, phir chhod do
         job.tries = (job.tries || 0) + 1;
